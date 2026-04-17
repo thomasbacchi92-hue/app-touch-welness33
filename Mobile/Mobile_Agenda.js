@@ -1,4 +1,4 @@
-/* Mobile_Agenda.js - Drag&Drop Stabile e Motore Spia/Firma Privacy */
+/* Mobile_Agenda.js - Fix Spostamenti Frazionati e Sistema Firma Nativo */
 
 let mRowHeight = 75; 
 let tTimer = null, isDrag = false, jDrag = false, dAppId = null, dEl = null, oX = 0, oY = 0;
@@ -106,6 +106,9 @@ function m_touchStart(e, appId) {
         if(navigator.vibrate) navigator.vibrate(50);
         target.classList.add('dragging');
         target.style.opacity = "0.01";
+        
+        // FIX FONDAMENTALE: Rende l'elemento originale "trasparente" al tocco per non bloccare la fascia sottostante
+        target.style.pointerEvents = "none"; 
     }, 150); 
 }
 
@@ -137,6 +140,8 @@ function m_touchEnd(e) {
     if(e.currentTarget) {
         e.currentTarget.classList.remove('dragging');
         e.currentTarget.style.opacity = "1";
+        // RIPRISTINA L'INTERAZIONE
+        e.currentTarget.style.pointerEvents = "auto"; 
     }
     document.body.style.touchAction = ''; document.body.style.overflow = '';
 
@@ -198,17 +203,50 @@ function m_moveApp(appId, newOra, newCab) {
     }
 }
 
-/* ==================== FORM E PRIVACY SIGNATURE ==================== */
+/* ==================== FORM, AUTOCOMPLETE E PRIVACY ==================== */
 
-// Update Spia Privacy Visiva
-function m_updatePrivacyUI(isSigned) {
+// Update Spia Privacy
+function m_updatePrivacyUI(isSigned, hasDocs = false) {
     const ind = document.getElementById("privacyIndicator");
     const inp = document.getElementById("fPrivacy");
     if(ind && inp) {
         inp.value = isSigned ? "true" : "false";
-        ind.style.background = isSigned ? "var(--green)" : "var(--red)";
-        ind.style.boxShadow = isSigned ? "0 0 8px var(--green)" : "0 0 8px var(--red)";
+        ind.style.background = (isSigned || hasDocs) ? "var(--green)" : "var(--red)";
+        ind.style.boxShadow = (isSigned || hasDocs) ? "0 0 8px var(--green)" : "0 0 8px var(--red)";
+        if(hasDocs) {
+            ind.style.cursor = "pointer";
+            ind.title = "Clicca per visualizzare il documento firmato";
+        } else {
+            ind.style.cursor = "default";
+            ind.title = "Privacy non compilata";
+        }
     }
+}
+
+// Funzione per visualizzare il PDF della Firma
+function m_viewPrivacyDoc() {
+    const nome = document.getElementById("fCog").value.trim();
+    if(!nome) return showToast("Nessun cliente inserito.");
+    
+    let cust = globalCustomersList.find(c => c.nome && String(c.nome).toLowerCase() === String(nome).toLowerCase());
+    if(cust && cust.docs) {
+        const docsArr = Object.values(cust.docs);
+        if(docsArr.length > 0) {
+            window.open(docsArr[docsArr.length-1].link, '_blank');
+            return;
+        }
+    }
+    showToast("Nessun documento firmato trovato per questo cliente.");
+}
+
+// Apertura modulo Firma HTML
+function m_openPrivacySignature(e) {
+    e.preventDefault();
+    const nome = document.getElementById("fCog").value.trim();
+    if(!nome) return showToast("Inserisci prima il Nome del Cliente per poterlo far firmare!");
+    
+    // Punta al file Firma generico (modifica il percorso se diverso nel tuo server)
+    window.open(`../Firma.html?cliente=${encodeURIComponent(nome)}`, '_blank');
 }
 
 function m_handleCustomerSearch(val) {
@@ -219,19 +257,22 @@ function m_handleCustomerSearch(val) {
     const matches = globalCustomersList.filter(c => c.nome && String(c.nome).toLowerCase().includes(query));
     
     if(matches.length > 0) {
-        sug.innerHTML = matches.map(c => `<div style="padding:12px; border-bottom:1px solid var(--border-line); color:var(--text-main); cursor:pointer;" onclick="m_selectCustomer('${(c.nome||'').replace(/'/g,"\\\\'")}', '${c.tel||''}', '${(c.patologie||'').replace(/'/g,"\\\\'")}', ${c.privacy||false}, '${c.cam||''}')"><b>${c.nome}</b> <span style="font-size:10px; color:var(--text-muted); float:right;">${c.tel||''}</span></div>`).join('');
+        sug.innerHTML = matches.map(c => {
+            let hasDocs = (c.docs && Object.keys(c.docs).length > 0);
+            return `<div style="padding:12px; border-bottom:1px solid var(--border-line); color:var(--text-main); cursor:pointer;" onclick="m_selectCustomer('${(c.nome||'').replace(/'/g,"\\\\'")}', '${c.tel||''}', '${(c.patologie||'').replace(/'/g,"\\\\'")}', ${c.privacy||false}, ${hasDocs}, '${c.cam||''}')"><b>${c.nome}</b> <span style="font-size:10px; color:var(--text-muted); float:right;">${c.tel||''}</span></div>`;
+        }).join('');
         sug.style.display = 'block';
     } else {
         sug.style.display = 'none';
     }
 }
 
-function m_selectCustomer(nome, tel, pat, priv, cam) {
+function m_selectCustomer(nome, tel, pat, priv, hasDocs, cam) {
     document.getElementById("fCog").value = nome || "";
     document.getElementById("fTel").value = tel || "";
     document.getElementById("fPatologie").value = pat || "";
     document.getElementById("fCam").value = cam || "";
-    m_updatePrivacyUI(priv === true || priv === 'true');
+    m_updatePrivacyUI(priv === true || priv === 'true', hasDocs);
     document.getElementById("customerSuggestions").style.display = 'none';
 }
 
@@ -267,7 +308,11 @@ function m_openForm(e, id = '', cab = 1, ora = "10:00") {
             document.getElementById("fNote").value = targetApp.note || ""; document.getElementById("fEseguito").checked = targetApp.eseguito || false;
             document.getElementById("fPatologie").value = targetApp.patologie || ""; document.getElementById("fServ").value = targetApp.serv || ""; document.getElementById("fDur").value = targetApp.dur || 30; document.getElementById("fPrice").value = targetApp.price || 0;
             
-            m_updatePrivacyUI(targetApp.privacy || false);
+            // Check privacy and docs
+            let hasDocs = false;
+            let c = globalCustomersList.find(x => x.nome && x.nome.toLowerCase() === (targetApp.cog||'').toLowerCase());
+            if(c && c.docs && Object.keys(c.docs).length > 0) hasDocs = true;
+            m_updatePrivacyUI(targetApp.privacy || false, hasDocs);
             
             document.getElementById("eseguitoSwitchBox").style.display = "flex"; document.getElementById("btnSaveAppStandard").style.display = "flex"; document.getElementById("editActionButtons").style.display = "flex"; document.getElementById("reqActionButtons").style.display = "none";
         } else {
@@ -280,7 +325,7 @@ function m_openForm(e, id = '', cab = 1, ora = "10:00") {
             document.getElementById("fDur").value = "30"; document.getElementById("fPrice").value = "0";
             document.getElementById("fEseguito").checked = false; 
             
-            m_updatePrivacyUI(false);
+            m_updatePrivacyUI(false, false);
             
             document.getElementById("eseguitoSwitchBox").style.display = "flex"; document.getElementById("btnSaveAppStandard").style.display = "flex"; document.getElementById("editActionButtons").style.display = "none"; document.getElementById("reqActionButtons").style.display = "none";
         }
@@ -306,7 +351,8 @@ function m_saveApp() {
 
         const executeSave = () => {
             const nomeCliente = document.getElementById("fCog").value.trim();
-            const privacyChecked = document.getElementById("fPrivacy").value === 'true';
+            let privEl = document.getElementById("fPrivacy");
+            const privacyChecked = privEl ? (privEl.value === 'true') : false;
             
             if(nomeCliente && typeof globalCustomersList !== 'undefined') {
                 let custToUpdate = globalCustomersList.find(c => c.nome && String(c.nome).toLowerCase() === String(nomeCliente).toLowerCase());
@@ -342,67 +388,9 @@ function m_saveApp() {
 
         if(cleaningColl) { m_showElegantConfirm("Pausa Pulizia", "L'orario rientra nei 10 minuti di pulizia. Vuoi forzare l'inserimento?", () => executeSave()); } 
         else { executeSave(); }
-    } catch(e) { showToast("Errore di Salvataggio"); }
+    } catch(e) { console.error(e); showToast("Errore di Salvataggio"); }
 }
 
-/* ==================== MOTORE FIRMA ELETTRONICA ==================== */
-let sigCanvas, sigCtx, isSigning = false;
-
-function m_initSignature() {
-    sigCanvas = document.getElementById('sigCanvas');
-    if(!sigCanvas) return;
-    sigCtx = sigCanvas.getContext('2d');
-    sigCtx.lineWidth = 3;
-    sigCtx.lineCap = 'round';
-    sigCtx.strokeStyle = '#000';
-    
-    const getPos = (e) => { 
-        const rect = sigCanvas.getBoundingClientRect(); 
-        const clientX = e.touches ? e.touches[0].clientX : e.clientX; 
-        const clientY = e.touches ? e.touches[0].clientY : e.clientY; 
-        return { x: clientX - rect.left, y: clientY - rect.top }; 
-    };
-
-    const startPos = (e) => { e.preventDefault(); isSigning = true; const pos = getPos(e); sigCtx.beginPath(); sigCtx.moveTo(pos.x, pos.y); };
-    const movePos = (e) => { e.preventDefault(); if(!isSigning) return; const pos = getPos(e); sigCtx.lineTo(pos.x, pos.y); sigCtx.stroke(); };
-    const stopPos = (e) => { e.preventDefault(); isSigning = false; };
-
-    sigCanvas.addEventListener('mousedown', startPos); sigCanvas.addEventListener('mousemove', movePos); sigCanvas.addEventListener('mouseup', stopPos); sigCanvas.addEventListener('mouseout', stopPos);
-    sigCanvas.addEventListener('touchstart', startPos, {passive: false}); sigCanvas.addEventListener('touchmove', movePos, {passive: false}); sigCanvas.addEventListener('touchend', stopPos);
-}
-
-function m_openPrivacySignature(e) {
-    e.preventDefault();
-    const nome = document.getElementById("fCog").value.trim();
-    if(!nome) return showToast("Inserisci il nome del cliente prima di far firmare!");
-    document.getElementById('privacySignatureModal').style.display = 'flex';
-    if(!sigCanvas) m_initSignature();
-    m_clearSignature();
-}
-
-function m_clearSignature() {
-    if(sigCtx && sigCanvas) sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
-}
-
-function m_saveSignature() {
-    const nome = document.getElementById("fCog").value.trim();
-    if(!nome) return;
-    
-    let custToUpdate = globalCustomersList.find(c => c.nome && String(c.nome).toLowerCase() === String(nome).toLowerCase());
-    let custId = custToUpdate ? custToUpdate.id : "CUST_" + Date.now();
-    
-    // Salva SOLO il nome e lo stato della privacy nel CRM senza sovrascrivere altri campi 
-    firebase.database().ref('MASTER_ADMIN_DB/global_customers/' + custId).update({
-        nome: nome,
-        privacy: true
-    }).then(() => {
-        m_updatePrivacyUI(true);
-        document.getElementById('privacySignatureModal').style.display = 'none';
-        showToast("Privacy Firmata e Archiviata!");
-    });
-}
-
-// ... Resto dei metodi invariati (m_renderServiceBox, m_delApp, ecc.) ...
 function m_renderServiceBox() {
     const area = document.getElementById("fServiceArea"); const n = document.getElementById("fServ").value;
     if(!area) return;
@@ -417,9 +405,8 @@ function m_closeForm(e, force = false) { if(force || (e && !e.target.closest('.b
 function m_shareWA() { const t = document.getElementById("fTel").value; if(t) window.open(`https://wa.me/${t}?text=Gentile%20Ospite,%20ti%20aspettiamo%20in%20SPA.`, '_blank'); }
 function m_delApp() { const d = document.getElementById("fOldDate").value; const id = document.getElementById("fId").value; let apps = normalizeFbArray(db.app[d]); const appToDel = apps.find(x => String(x.id) === String(id)); m_showElegantPrompt("Elimina Appuntamento", "Inserisci il motivo della cancellazione:", (motivo) => { m_executeDeleteApp(motivo, appToDel, apps, d, id); }); }
 function m_executeDeleteApp(motivo, appToDel, apps, d, id) { apps = apps.filter(x => String(x.id) !== String(id)); const dbRefLocal = firebase.database().ref('MASTER_ADMIN_DB/structures_data/' + sId); let promises = [dbRefLocal.child('app').child(d).set(apps)]; if(appToDel) { appToDel.deleteReason = motivo; appToDel.date = d; appToDel.deletedAt = new Date().toLocaleString('it-IT'); appToDel.deletedBy = localStorage.getItem("tw_user") || "Staff"; promises.push(dbRefLocal.child('deleted_apps').push(appToDel)); if(appToDel.fromReception && appToDel.reqId) promises.push(dbRefLocal.child('requests_log').child(appToDel.reqId).update({ type: 'deleted-after', msg: `CANCELLATA. Motivo: ${motivo}`, date: new Date().toLocaleString('it-IT'), timestamp: Date.now() })); } Promise.all(promises).then(() => { m_closeForm(null, true); showToast("Eliminato."); m_renderAll(); }); }
-function m_acceptRequest() { /* Omitted for brevity */ }
-function m_rejectRequest() { /* Omitted for brevity */ }
+function m_acceptRequest() { /* Omitted */ }
+function m_rejectRequest() { /* Omitted */ }
 
-// MODALI ELEGNATI (Invariati)
 function m_showElegantConfirm(title, msg, onConfirm) { let modal = document.getElementById('elegantConfirmModalUI'); if(!modal) { modal = document.createElement('div'); modal.id = 'elegantConfirmModalUI'; modal.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:9999; display:none; align-items:center; justify-content:center; padding:20px; backdrop-filter: blur(4px);'; modal.innerHTML = `<div style="background:var(--bg-panel); border:1px solid var(--border-line); border-radius:16px; padding:25px; width:100%; max-width:350px; text-align:center; box-shadow: 0 10px 30px rgba(0,0,0,0.5);"><i class="material-icons-round" style="font-size:48px; color:var(--gold); margin-bottom:10px;">warning</i><h3 style="color:var(--text-main); margin-top:0; font-size:18px;" id="elegantConfirmTitle">Titolo</h3><p style="font-size:13px; color:var(--text-muted); margin-bottom:25px;" id="elegantConfirmMsg">Messaggio</p><div style="display:flex; gap:10px;"><button id="elegantConfirmCancel" style="flex:1; padding:14px; border-radius:10px; background:transparent; border:1px solid var(--border-line); color:var(--text-main); font-weight:bold; cursor:pointer;">ANNULLA</button><button id="elegantConfirmOk" style="flex:1; padding:14px; border-radius:10px; background:var(--gold); border:none; color:#000; font-weight:bold; cursor:pointer;">PROCEDI</button></div></div>`; document.body.appendChild(modal); } document.getElementById('elegantConfirmTitle').innerText = title; document.getElementById('elegantConfirmMsg').innerText = msg; modal.style.display = 'flex'; document.getElementById('elegantConfirmCancel').onclick = () => modal.style.display = 'none'; document.getElementById('elegantConfirmOk').onclick = () => { modal.style.display = 'none'; onConfirm(); }; }
 function m_showElegantPrompt(title, msg, onConfirm) { let modal = document.getElementById('elegantPromptModal'); if(!modal) { modal = document.createElement('div'); modal.id = 'elegantPromptModal'; modal.style.cssText = 'position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.85); z-index:9999; display:none; align-items:center; justify-content:center; padding:20px; backdrop-filter: blur(4px);'; modal.innerHTML = `<div style="background:var(--bg-panel); border:1px solid var(--border-line); border-radius:16px; padding:25px; width:100%; max-width:350px; text-align:center; box-shadow: 0 10px 30px rgba(0,0,0,0.5);"><i class="material-icons-round" style="font-size:48px; color:var(--red); margin-bottom:10px;">delete_forever</i><h3 style="color:var(--text-main); margin-top:0; font-size:18px;" id="elegantPromptTitle">Titolo</h3><p style="font-size:13px; color:var(--text-muted); margin-bottom:15px;" id="elegantPromptMsg">Messaggio</p><input type="text" id="elegantPromptInput" style="width:100%; padding:14px; border-radius:10px; border:1px solid var(--border-line); background:var(--bg-body); color:var(--text-main); margin-bottom:25px; outline:none; font-size:14px;" placeholder="Scrivi qui..."><div style="display:flex; gap:10px;"><button id="elegantPromptCancel" style="flex:1; padding:14px; border-radius:10px; background:transparent; border:1px solid var(--border-line); color:var(--text-main); font-weight:bold; cursor:pointer;">ANNULLA</button><button id="elegantPromptOk" style="flex:1; padding:14px; border-radius:10px; background:var(--red); border:none; color:white; font-weight:bold; cursor:pointer;">CONFERMA</button></div></div>`; document.body.appendChild(modal); } document.getElementById('elegantPromptTitle').innerText = title; document.getElementById('elegantPromptMsg').innerText = msg; const input = document.getElementById('elegantPromptInput'); input.value = ''; modal.style.display = 'flex'; input.focus(); document.getElementById('elegantPromptCancel').onclick = () => modal.style.display = 'none'; document.getElementById('elegantPromptOk').onclick = () => { const val = input.value.trim(); if(val === '') { if(typeof showToast === 'function') showToast("Campo obbligatorio."); return; } modal.style.display = 'none'; onConfirm(val); }; }
